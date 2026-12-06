@@ -10,7 +10,10 @@ DB = os.getenv("DB_PATH", "bots.json")
 LOCK = threading.Lock()
 PUBLIC_URL = os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL", "")
 OR_KEY = os.getenv("OPENROUTER_API_KEY", "")
-OR_MODEL = os.getenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
+OR_MODELS = [m.strip() for m in (
+    os.getenv("OPENROUTER_MODEL", "") + ",openrouter/free,meta-llama/llama-3.3-70b-instruct:free,"
+    "google/gemma-3-27b-it:free,mistralai/mistral-small-3.1-24b-instruct:free"
+).split(",") if m.strip()]
 
 SYSTEM = (
     "You design Telegram bot commands. Reply with ONLY a JSON object that maps "
@@ -91,22 +94,34 @@ def ai():
         return err("Describe your bot first")
     if not OR_KEY:
         return err("AI is not configured on the server", 503)
-    try:
-        r = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={"Authorization": f"Bearer {OR_KEY}"},
-            json={"model": OR_MODEL, "messages": [
-                {"role": "system", "content": SYSTEM},
-                {"role": "user", "content": prompt}]},
-            timeout=60,
-        )
-        text = r.json()["choices"][0]["message"]["content"]
-        cmds = clean(json.loads(re.search(r"\{.*\}", text, re.S).group(0)))
-        if not cmds:
-            raise ValueError("empty")
-        return jsonify(ok=True, commands=cmds)
-    except Exception:
-        return err("AI could not build this. Try a simpler description.", 502)
+    last = "unknown error"
+    for model in OR_MODELS:
+        try:
+            r = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {OR_KEY}"},
+                json={"model": model, "messages": [
+                    {"role": "system", "content": SYSTEM},
+                    {"role": "user", "content": prompt}]},
+                timeout=45,
+            )
+            data = r.json()
+            if "choices" not in data:
+                e = data.get("error", {})
+                last = f"{model}: {e.get('message', r.status_code) if isinstance(e, dict) else e}"
+                print("OpenRouter error:", last, flush=True)
+                if r.status_code == 401:
+                    return err("OpenRouter rejected the API key (401). Check OPENROUTER_API_KEY.", 502)
+                continue
+            text = data["choices"][0]["message"]["content"] or ""
+            cmds = clean(json.loads(re.search(r"\{.*\}", text, re.S).group(0)))
+            if cmds:
+                return jsonify(ok=True, commands=cmds)
+            last = f"{model}: empty answer"
+        except Exception as ex:
+            last = f"{model}: {type(ex).__name__}"
+            print("AI exception:", last, flush=True)
+    return err("AI failed. Last error: " + last[:200], 502)
 
 
 @app.post("/api/start")
