@@ -1,0 +1,22 @@
+# WARNING: Docker socket access grants control over the host Docker daemon.
+# Use only on a disposable dedicated VM. Keep port 8080 private.
+services:
+  worker:
+    build:
+      context: ../worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET}
+      SANDBOX_IMAGE: bothive-python-sandbox:3.12
+      MAX_CONCURRENT_JOBS: "2"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
